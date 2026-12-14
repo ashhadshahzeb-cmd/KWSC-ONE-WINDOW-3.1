@@ -145,3 +145,135 @@ export async function syncToGoogleSheetDirectly(record: any, action: 'INSERT' | 
     return false;
   }
 }
+
+export const ACTIVITY_LOG_HEADERS = [
+  'Timestamp (PKT)',
+  'Action',
+  'User Name',
+  'User Role',
+  'CFO Diary No',
+  'Receiving No',
+  'Tracking ID',
+  'Employee No',
+  'Subject',
+  'Main Category',
+  'Sub Category',
+  'Received From / Party Name',
+  'Current Section (Mark To)',
+  'Additional Mark To',
+  'Net Amount (PKR)',
+  'Gross Amount (PKR)',
+  'Deduction (PKR)',
+  'Inward Date',
+  'Outward Date',
+  'Registration Date',
+  'Print Date',
+  'Date of Sign',
+  'Status',
+  'Remarks',
+  'File Owner / Handover Person',
+  'File Purpose',
+  'Budget Code',
+  'Sub Budget Head',
+  'DDO Code',
+  'Voucher Code',
+  'Vehicle No',
+  'Department No',
+  'Fuel Station',
+  'Parent Diary No',
+  'Linked File ID',
+  'Subject Prefix',
+  'Record ID',
+  'Session ID',
+  'Details (JSON)'
+];
+
+export async function syncActivityToGoogleSheet(entry: {
+  user_role: string;
+  user_name: string;
+  action: string;
+  record_id?: string | null;
+  diary_number?: string | null;
+  receiving_number?: string | null;
+  subject?: string | null;
+  details?: Record<string, any>;
+  session_id?: string | null;
+}): Promise<boolean> {
+  const webhookUrl = import.meta.env.VITE_GOOGLE_SHEET_WEBHOOK_URL || DEFAULT_WEBHOOK_URL;
+  if (!webhookUrl || !entry) return false;
+
+  try {
+    const timestampPkt = new Date().toLocaleString('en-PK', { timeZone: 'Asia/Karachi' });
+    const rec: any = entry.details?.after || entry.details?.before || entry.details || {};
+    let detailsStr = '';
+    try {
+      detailsStr = JSON.stringify(entry.details || {}).slice(0, 15000);
+    } catch {
+      detailsStr = '';
+    }
+
+    const row = [
+      timestampPkt,
+      entry.action || '',
+      entry.user_name || '',
+      entry.user_role || '',
+      entry.diary_number || rec.cfo_diary_number || '',
+      entry.receiving_number || rec.receiving_number || '',
+      rec.tracking_id || '',
+      rec.employee_number || rec.emp_no || '',
+      entry.subject || rec.subject || '',
+      rec.main_category || rec.mainCategory || '',
+      rec.sub_category || rec.subCategory || '',
+      rec.received_from || rec.party_name || '',
+      rec.mark_to || '',
+      rec.additional_mark_to || '',
+      rec.amount !== undefined && rec.amount !== null && rec.amount !== '' ? Number(rec.amount) : '',
+      rec.gross_amount ? Number(rec.gross_amount) : '',
+      rec.deduction ? Number(rec.deduction) : '',
+      rec.inward_date || '',
+      rec.outward_date || '',
+      rec.created_at || rec.registration_date || '',
+      rec.print_date || '',
+      rec.date_of_sign || '',
+      rec.outward_date ? `Outwarded (${rec.outward_date})` : (rec.status || 'Active'),
+      rec.remarks || '',
+      rec.handover_person_name || '',
+      rec.file_purpose || '',
+      rec.budget_code || '',
+      rec.sub_budget_head || '',
+      rec.ddo_code || '',
+      rec.voucher_code || '',
+      rec.vehicle_no || '',
+      rec.department_number || '',
+      rec.fuel_station || '',
+      rec.parent_diary_number || '',
+      rec.linked_file_id || '',
+      rec.subject_prefix || '',
+      entry.record_id || rec.id || '',
+      entry.session_id || '',
+      detailsStr,
+    ];
+
+    await fetch(webhookUrl, {
+      method: 'POST',
+      mode: 'no-cors',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'ACTIVITY_LOG',
+        sheetName: 'Activity_Log',
+        timestamp: new Date().toISOString(),
+        headers: ACTIVITY_LOG_HEADERS,
+        row,
+        activity: {
+          ...entry,
+          timestamp_pkt: timestampPkt,
+        },
+      }),
+    });
+
+    return true;
+  } catch (err) {
+    console.warn('[GoogleSheets Activity_Log] Sync warning:', err);
+    return false;
+  }
+}

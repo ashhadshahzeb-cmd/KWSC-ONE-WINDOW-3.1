@@ -106,9 +106,13 @@ export async function processOfflineQueue() {
         
         error = err;
       } else if (mutation.action === 'DELETE') {
-        const { id } = mutation.payload;
-        const { error: err } = await supabase.from(mutation.table as any).delete().eq('id', id);
-        error = err;
+        if (mutation.table === 'file_tracking_records') {
+          console.warn('Blocked offline DELETE for file_tracking_records:', mutation.payload?.id);
+        } else {
+          const { id } = mutation.payload;
+          const { error: err } = await supabase.from(mutation.table as any).delete().eq('id', id);
+          error = err;
+        }
       }
 
       if (error) {

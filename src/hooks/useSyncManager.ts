@@ -1,7 +1,7 @@
 import { useEffect, useRef, useCallback, useState } from 'react';
 import { db, SyncTask } from '@/lib/db';
 import { supabase } from '@/integrations/supabase/client';
-import { syncToGoogleSheetDirectly } from '@/lib/googleSheetsClient';
+import { syncToGoogleSheetDirectly, syncActivityToGoogleSheet } from '@/lib/googleSheetsClient';
 
 export type SyncStatus = 'online' | 'offline' | 'syncing' | 'error';
 
@@ -72,8 +72,12 @@ export function useSyncManager() {
         }
 
         if (task.action === 'insert') {
-          const { id: _id, is_dirty, deleted_locally, additional_mark_to, department_number, fuel_station, ...payload } = payloadToUpload;
+          const { id: _id, is_dirty, deleted_locally, department_number, fuel_station, ...payload } = payloadToUpload;
           
+          if (!payload.tracking_id) {
+            payload.tracking_id = `FT-${new Date().getFullYear()}-${Math.floor(10000 + Math.random() * 90000)}`;
+          }
+
           if (payload.amount === "") payload.amount = null;
 
           // Ensure file_images is a valid array for JSONB column
@@ -85,16 +89,22 @@ export function useSyncManager() {
           // file_image: keep single string or null
           if (!payload.file_image) payload.file_image = null;
 
-          const { error } = await supabase
+          let { error } = await supabase
             .from('file_tracking_records' as any)
             .insert(payload);
+          if (error && (error.code === '42703' || error.message?.includes('does not exist'))) {
+            // Graceful fallback if sub_budget_head / ddo_code / parent_diary_number column doesn't exist in Supabase yet
+            const { sub_budget_head: _sbh, ddo_code: _ddo, parent_diary_number: _pdn, linked_file_id: _lfi, ...fallbackPayload } = payload;
+            const res = await supabase.from('file_tracking_records' as any).insert(fallbackPayload);
+            error = res.error;
+          }
           if (error) throw error;
 
           // 📊 Direct Browser -> Google Sheets Sync (all 30 fields, non-blocking)
           syncToGoogleSheetDirectly(payloadToUpload, 'INSERT').catch(() => {});
 
         } else if (task.action === 'update') {
-          const { id: _id, is_dirty, deleted_locally, additional_mark_to, department_number, fuel_station, ...payload } = payloadToUpload;
+          const { id: _id, is_dirty, deleted_locally, department_number, fuel_station, ...payload } = payloadToUpload;
           
           if (payload.amount === "") payload.amount = null;
 
@@ -104,10 +114,16 @@ export function useSyncManager() {
           }
           if (!payload.file_image) payload.file_image = null;
 
-          const { error } = await supabase
+          let { error } = await supabase
             .from('file_tracking_records' as any)
             .update(payload)
             .eq('receiving_number', task.record_id!);
+          if (error && (error.code === '42703' || error.message?.includes('does not exist'))) {
+            // Graceful fallback if sub_budget_head / ddo_code / parent_diary_number column doesn't exist in Supabase yet
+            const { sub_budget_head: _sbh, ddo_code: _ddo, parent_diary_number: _pdn, linked_file_id: _lfi, ...fallbackPayload } = payload;
+            const res = await supabase.from('file_tracking_records' as any).update(fallbackPayload).eq('receiving_number', task.record_id!);
+            error = res.error;
+          }
           if (error) throw error;
 
           // 📊 Direct Browser -> Google Sheets Sync (Merge with full local record so NO fields are missing)
@@ -125,12 +141,13 @@ export function useSyncManager() {
           }
 
         } else if (task.action === 'delete') {
-          const { error } = await supabase
-            .from('file_tracking_records' as any)
-            .delete()
-            .eq('receiving_number', task.record_id!);
-          if (error) throw error;
+          // Deletion of file_tracking_records is disabled to prevent data loss
+          console.warn('Blocked remote delete for file_tracking_records:', task.record_id);
         }
+      } else if (task.table === 'activity_log' && task.action === 'insert') {
+        const { error } = await supabase.from('activity_log' as any).insert(task.payload);
+        if (error) throw error;
+        syncActivityToGoogleSheet(task.payload).catch(() => {});
       }
 
       // On success, remove the task from the queue
@@ -148,11 +165,10 @@ export function useSyncManager() {
       const errorMessage = err?.message || 'Unknown sync error';
       const isDuplicate = errorMessage.includes('duplicate key') || errorMessage.includes('violates unique constraint');
       
-      if (isDuplicate || (task.retry_count || 0) >= 49) {
+      if (isDuplicate) {
         // If it's a duplicate, it's already in the DB, so we can safely discard it.
-        // If it failed 50 times, we discard it so it doesn't block the UI with "Pending Sync" forever.
         await db.syncQueue.delete(task.id!);
-        console.warn(`[SyncManager] Discarded task ${task.id} due to ${isDuplicate ? 'duplicate key' : 'max retries'}.`);
+        console.warn(`[SyncManager] Discarded task ${task.id} due to duplicate key.`);
         return false;
       }
 
